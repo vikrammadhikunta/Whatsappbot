@@ -7,66 +7,122 @@ dotenv.config();
 const app = express();
 app.use(express.json());
 
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
-
+/* ================================
+   In-memory session storage
+================================ */
 const sessions = {};
 
-
+/* ================================
+   Send WhatsApp Message
+================================ */
 async function sendMessage(to, message) {
-  await axios.post(
-    `https://graph.facebook.com/v22.0/${process.env.PHONE_NUMBER_ID}/messages`,
-    {
-      messaging_product: "whatsapp",
-      to: to,
-      text: { body: message }
-    },
-    {
-      headers: {
-        Authorization: `Bearer ${process.env.ACCESS_TOKEN}`,
-        "Content-Type": "application/json"
+  try {
+    console.log("📤 Sending message to:", to);
+
+    const response = await axios.post(
+      `https://graph.facebook.com/v22.0/${process.env.PHONE_NUMBER_ID}/messages`,
+      {
+        messaging_product: "whatsapp",
+        to: to,
+        text: { body: message }
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${process.env.ACCESS_TOKEN}`,
+          "Content-Type": "application/json"
+        }
       }
-    }
-  );
+    );
+
+    console.log("✅ Message Sent:", response.data);
+  } catch (error) {
+    console.error("❌ Send Error:", error.response?.data || error.message);
+  }
 }
 
 /* ================================
    Webhook Verification
 ================================ */
 app.get("/webhook", (req, res) => {
+  console.log("🔎 Webhook Verification Hit");
+
   const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 
-  if (
-    req.query["hub.mode"] === "subscribe" &&
-    req.query["hub.verify_token"] === VERIFY_TOKEN
-  ) {
-    return res.status(200).send(req.query["hub.challenge"]);
+  const mode = req.query["hub.mode"];
+  const token = req.query["hub.verify_token"];
+  const challenge = req.query["hub.challenge"];
+
+  console.log("Mode:", mode);
+  console.log("Token:", token);
+  console.log("Expected Token:", VERIFY_TOKEN);
+
+  if (mode === "subscribe" && token === VERIFY_TOKEN) {
+    console.log("✅ Webhook Verified");
+    return res.status(200).send(challenge);
   }
+
+  console.log("❌ Verification Failed");
   res.sendStatus(403);
 });
 
 /* ================================
-   Receive Messages
+   Receive WhatsApp Messages
 ================================ */
 app.post("/webhook", async (req, res) => {
+
+  console.log("====================================");
+  console.log("🔥 WEBHOOK REQUEST RECEIVED");
+  console.log("Body:", JSON.stringify(req.body, null, 2));
+  console.log("====================================");
+
   try {
     const body = req.body;
 
-    if (
-      body.object &&
-      body.entry?.[0]?.changes?.[0]?.value?.messages
-    ) {
-      const message =
-        body.entry[0].changes[0].value.messages[0];
+    if (!body.object) {
+      console.log("❌ Not a WhatsApp event");
+      return res.sendStatus(200);
+    }
 
+    const change = body.entry?.[0]?.changes?.[0]?.value;
+
+    if (!change) {
+      console.log("❌ No change value");
+      return res.sendStatus(200);
+    }
+
+    // Status update (delivered/read)
+    if (change.statuses) {
+      console.log("📦 Status Update:", change.statuses);
+      return res.sendStatus(200);
+    }
+
+    // Incoming message
+    if (change.messages) {
+      const message = change.messages[0];
       const from = message.from;
-      const text = message.text?.body?.trim();
 
+      console.log("📩 Message from:", from);
+      console.log("📩 Full message object:", message);
+
+      if (!message.text) {
+        console.log("⚠️ Not a text message");
+        return res.sendStatus(200);
+      }
+
+      const text = message.text.body.trim();
+      console.log("📝 Incoming text:", text);
+
+      /* ================================
+         SESSION INIT
+      ================================= */
       if (!sessions[from]) {
         sessions[from] = { step: "start" };
       }
 
       const user = sessions[from];
+      console.log("👤 Current Session:", user);
 
       /* ================================
          FLOW LOGIC
@@ -78,7 +134,7 @@ app.post("/webhook", async (req, res) => {
           from,
 `Welcome to Freshpod India !!
 
-Freshpod India provides smart helmet disinfection machines that sanitize helmets quickly using advanced UV + Ozone technology. Designed for bike riders, apartments, offices, parking areas, and commercial spaces — ensuring hygiene, safety, and convenience.
+Freshpod India provides smart helmet disinfection machines that sanitize helmets quickly using advanced UV + Ozone technology.
 
 Clean. Safe. Smart. 🛵✨
 
@@ -102,12 +158,9 @@ Reply with 1, 2, 3 or 4 to continue 👇`
             from,
 `🛡️ Freshpod Helmet Disinfection Machine
 
-Our machine uses advanced UV + Ozone technology to sanitize helmets in just minutes.
-
 ✅ Kills 99% germs & bacteria
 ✅ Quick automatic process
 ✅ Safe & eco-friendly
-✅ Perfect for apartments, offices & parking areas
 
 Would you like to:
 
@@ -125,7 +178,12 @@ Reply with 1 or 2 👇`
         }
 
         else {
-          await sendMessage(from, "You Given an Invalid response . Please try again");
+          await sendMessage(
+            from,
+`You Given an Invalid response . Please try again
+
+Reply with 1, 2, 3 or 4 to continue 👇`
+          );
         }
       }
 
@@ -155,19 +213,27 @@ Reply with 1 or 2 👇`
           "Thank you! Our team will reach out to you soon. 🤝"
         );
 
-        console.log("Collected Data:", user);
+        console.log("🎉 Collected Data:", user);
 
-        delete sessions[from]; // reset
+        delete sessions[from];
       }
-
-      res.sendStatus(200);
     }
+
+    res.sendStatus(200);
+
   } catch (error) {
-    console.error(error.response?.data || error.message);
-    res.sendStatus(500);
+    console.error("❌ WEBHOOK ERROR:", error);
+    res.sendStatus(200); // Always return 200 to Meta
   }
 });
 
+/* ================================
+   Health Check Route
+================================ */
+app.get("/", (req, res) => {
+  res.send("Freshpod WhatsApp Bot Running 🚀");
+});
+
 app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+  console.log(`🚀 Server running on port ${PORT}`);
 });
