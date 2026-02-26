@@ -5,7 +5,10 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const app = express();
-app.use(express.json());
+
+// 🔥 Important for Meta Webhook
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true }));
 
 const PORT = process.env.PORT || 3000;
 
@@ -43,7 +46,7 @@ async function sendMessage(to, message) {
 }
 
 /* ================================
-   Webhook Verification
+   Webhook Verification (GET)
 ================================ */
 app.get("/webhook", (req, res) => {
   console.log("🔎 Webhook Verification Hit");
@@ -56,7 +59,6 @@ app.get("/webhook", (req, res) => {
 
   console.log("Mode:", mode);
   console.log("Token:", token);
-  console.log("Expected Token:", VERIFY_TOKEN);
 
   if (mode === "subscribe" && token === VERIFY_TOKEN) {
     console.log("✅ Webhook Verified");
@@ -64,47 +66,54 @@ app.get("/webhook", (req, res) => {
   }
 
   console.log("❌ Verification Failed");
-  res.sendStatus(403);
+  return res.sendStatus(403);
 });
 
 /* ================================
-   Receive WhatsApp Messages
+   Webhook Receiver (POST)
 ================================ */
 app.post("/webhook", async (req, res) => {
 
   console.log("====================================");
   console.log("🔥 WEBHOOK REQUEST RECEIVED");
-  console.log("Body:", JSON.stringify(req.body, null, 2));
+  console.log("Raw Body:", JSON.stringify(req.body, null, 2));
   console.log("====================================");
 
   try {
+
+    // Safety: if no body
+    if (!req.body || Object.keys(req.body).length === 0) {
+      console.log("⚠️ Empty body received");
+      return res.sendStatus(200);
+    }
+
     const body = req.body;
 
     if (!body.object) {
-      console.log("❌ Not a WhatsApp event");
+      console.log("⚠️ Not a WhatsApp event");
       return res.sendStatus(200);
     }
 
     const change = body.entry?.[0]?.changes?.[0]?.value;
 
     if (!change) {
-      console.log("❌ No change value");
+      console.log("⚠️ No change value");
       return res.sendStatus(200);
     }
 
-    // Status update (delivered/read)
+    // Handle delivery/read updates
     if (change.statuses) {
       console.log("📦 Status Update:", change.statuses);
       return res.sendStatus(200);
     }
 
-    // Incoming message
+    // Handle incoming messages
     if (change.messages) {
       const message = change.messages[0];
       const from = message.from;
 
       console.log("📩 Message from:", from);
-      console.log("📩 Full message object:", message);
+      console.log("📩 Full message:", message);
 
       if (!message.text) {
         console.log("⚠️ Not a text message");
@@ -219,21 +228,24 @@ Reply with 1, 2, 3 or 4 to continue 👇`
       }
     }
 
-    res.sendStatus(200);
+    return res.sendStatus(200);
 
   } catch (error) {
     console.error("❌ WEBHOOK ERROR:", error);
-    res.sendStatus(200); // Always return 200 to Meta
+    return res.sendStatus(200);
   }
 });
 
 /* ================================
-   Health Check Route
+   Health Check
 ================================ */
 app.get("/", (req, res) => {
   res.send("Freshpod WhatsApp Bot Running 🚀");
 });
 
+/* ================================
+   Start Server
+================================ */
 app.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
 });
